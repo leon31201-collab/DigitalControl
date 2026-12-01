@@ -78,11 +78,27 @@ const float fp_xc        = 1.47697f;     // 1.00 + sqrt(0.50^2 - 0.15^2) (m)
 const float fp_yc        = 0.15000f;     // (m)
 const float fp_hTan1     = -1.26610f;    // -(pi/2 - asin(0.15/0.50)) = -72.54 deg (rad)
 const float fp_dTheta    = 5.67380f;     // 2*pi - 2*asin(0.15/0.50)  = 325.08 deg (rad)
-const float fp_Larc      = 2.83690f;     // R * fp_dTheta (m)
 const float fp_hTan2     = 4.40770f;     // fp_hTan1 + fp_dTheta = +252.54 deg (rad)
 const float fp_hExit     = float(M_PI);  // +180.0 deg (rad)
 const float fp_vStraight = 1.00f;        // (m/s) (was 0.75)
-const float fp_vCircle   = 0.75f;        // (m/s), v^2/R = 1.1 m/s^2 (was 0.65)
+// A/B test knobs, settable over USB with "fp <vCircle> <rScale>" ("fp" alone prints them).
+// RAM only: a power cycle restores the arena defaults below (0.75 m/s, 1.00).
+// rScale < 1 commands a tighter circle (radius R*rScale, same 325 deg of heading) to cancel
+// outward drift the odometry can't see (lateral tyre slip). ponytail: one global gain, not a slip model.
+float fp_vCircle = 0.75f;                // (m/s), v^2/R = 1.1 m/s^2
+float fp_rScale  = 1.00f;                // (-)
+bool fpDecode(const char* buf)           // hooked into URobot::decode
+{
+  if (strncmp(buf, "fp", 2) != 0) return false;
+  float vc, rs;
+  if (sscanf(buf + 2, "%f %f", &vc, &rs) == 2)
+  {
+    fp_vCircle = constrain(vc, 0.30f, 1.00f);
+    fp_rScale  = constrain(rs, 0.85f, 1.15f);
+  }
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f\r\n", fp_vCircle, fp_rScale);
+  return true;
+}
 // Braking: v_ref = min(v, sqrt(2 * fp_aBrake * remaining)). Position feedback, so the robot stops
 // on the corner / end point whatever the speed, lag or battery. Below maxAccVel so the
 // acceleration limiter is not saturated while braking.
@@ -134,6 +150,7 @@ void printLog()
   Serial.print(" Hz, Gear ");  Serial.print(gear);
   Serial.print(", Wheels ");  Serial.print(wheelRadius);
   Serial.print(" m, PPR ");  Serial.println(encoder.pulsPerRev);
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f\r\n", fp_vCircle, fp_rScale);
   Serial.print("% maximum log samples ");  Serial.print(logsMax);
   Serial.print(" each sized ");  Serial.print(sizeof(LogData)); Serial.println(" bytes");
   Serial.println("% 1 time (sec)");
@@ -410,13 +427,14 @@ void SequenceTwoSteps()
         float s_seg = distA - stepStartDist;
         if (s_seg < 0.0f) s_seg = 0.0f;
 
-        desiredHeading = fp_hTan1 + (s_seg / fp_R);
+        float Rc = fp_R * fp_rScale;
+        desiredHeading = fp_hTan1 + (s_seg / Rc);
         if (desiredHeading > fp_hTan2) desiredHeading = fp_hTan2;
 
         float vFwd = (poseVel[0] > 0.0f) ? poseVel[0] : 0.0f;
-        turnRateFF = vFwd / fp_R;
+        turnRateFF = vFwd / Rc;
 
-        float rem = fp_Larc - s_seg - fp_brakeLead;
+        float rem = fp_dTheta * Rc - s_seg - fp_brakeLead;
         desiredValue = brakeRef(fp_vCircle, rem);
 
         if (rem <= 0.0f || (rem < 0.01f && fabsf(poseVel[0]) < 0.04f))

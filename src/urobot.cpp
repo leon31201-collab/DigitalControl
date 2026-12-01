@@ -141,6 +141,8 @@ void doReboot()
   SCB_AIRCR = 0x05FA0004;
 }
 
+bool fpDecode(const char* buf); // basebot_6.ino
+
 bool URobot::decode(const char* buf)
 {
   bool used = true;
@@ -205,6 +207,7 @@ bool URobot::decode(const char* buf)
   else if (encoder.decode(buf)) {}
   else if (usb.decode(buf)) {}
   else if (eeConfig.decode(buf)) {}
+  else if (fpDecode(buf)) {}
   else
     used = false;
   if (not used)
