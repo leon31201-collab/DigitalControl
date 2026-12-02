@@ -108,7 +108,8 @@ float c2Th = 0.0f, c2Tot = 0.0f;         // corner 2 turn angle and duration, fr
 
 const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter allows 13.3
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
-const float fp_cornerLead = 0.02f;       // (m) brake this much early: speed loop lags ~70 ms
+const float fp_cornerLead = 0.05f;       // (m) brake this much early: at 0.02 the robot still reached
+                                         // the corner at 0.37 m/s for vCorner 0.25 (log 261202-105255)
 const float fp_turnLag = 0.08f;          // (s) turn rate lags its reference (limiter + wheels), start early
 float cTh = 1.26610f, cT = 0.0f, cXs = 1.0f, cTot = 0.0f, cGap = 0.0f, cornerT0 = 0.0f;
 float yawTime(float th)
@@ -539,6 +540,11 @@ void SequenceTwoSteps()
 
         float vFwd = (poseVel[0] > 0.0f) ? poseVel[0] : 0.0f;
         turnRateFF = vFwd / Rc;
+        // Rolling mode: curvature feedforward from the commanded (limited) speed. Both wheels then get
+        // commands for radius Rc and lag together, so the curve holds while speeding up and braking.
+        // From measured speed the robot under-turned 0.12 rad accelerating onto the circle and
+        // over-turned braking off it (logs 261202-1048/1052). Point-turn mode keeps the tuned original.
+        if (fp_vCorner > 0.0f) turnRateFF = fmaxf(velLim, 0.0f) / Rc;
 
         if (fp_vCorner > 0.0f)
         { // leave the circle (alpha - cTh) early, mirror image of corner 1
