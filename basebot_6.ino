@@ -86,7 +86,7 @@ const float fp_vStraight = 1.00f;        // (m/s) (was 0.75)
 // rScale < 1 commands a tighter circle (radius R*rScale, same 325 deg of heading) to cancel
 // outward drift the odometry can't see (lateral tyre slip). ponytail: one global gain, not a slip model.
 float fp_vCircle = 0.75f;                // (m/s), v^2/R = 1.1 m/s^2
-float fp_rScale  = 1.00f;                // (-)
+float fp_rScale  = 0.92f;                // (-)
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
