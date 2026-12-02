@@ -82,11 +82,11 @@ const float fp_hTan2     = 4.40770f;     // fp_hTan1 + fp_dTheta = +252.54 deg (
 const float fp_hExit     = float(M_PI);  // +180.0 deg (rad)
 const float fp_vStraight = 1.00f;        // (m/s) (was 0.75)
 // A/B test knobs, settable over USB with "fp <vCircle> <rScale>" ("fp" alone prints them).
-// RAM only: a power cycle restores the arena defaults below (0.75 m/s, 1.00).
+// RAM only: a power cycle restores the defaults below (0.75 m/s, 0.92; tuned on Leon's track 1 Dec, 1.00 drifted ~5 cm wide).
 // rScale < 1 commands a tighter circle (radius R*rScale, same 325 deg of heading) to cancel
 // outward drift the odometry can't see (lateral tyre slip). ponytail: one global gain, not a slip model.
 float fp_vCircle = 0.75f;                // (m/s), v^2/R = 1.1 m/s^2
-float fp_rScale  = 0.92f;                // (-) calibrated against outward tire slip
+float fp_rScale  = 1.00f;                // (-)
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
