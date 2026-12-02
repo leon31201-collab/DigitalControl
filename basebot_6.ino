@@ -95,6 +95,12 @@ float fp_rScale  = 0.92f;                // (-)
 // Gap to the track ~0.75 cm per 0.1 m/s (python sim 2 Dec); the printed gap is measured to the
 // corner point, ~20% more.
 float fp_vCorner = 0.0f;                 // (m/s)
+// Heading integral on the straights only ("fp <vc> <rs> <vCorner> <kiHead>", 0 = off). The PD
+// leaves e = d/Kp for a constant yaw disturbance (wheel asymmetry while accelerating: ~0.06 rad
+// on the exit straight, log 261202-103141). Off on the circle so the rScale tuning still holds.
+float fp_kiHead = 0.0f;                  // (rad/s) / (rad s)
+float headI = 0.0f;                      // integral turn-rate correction (rad/s), clamped
+
 const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter allows 13.3
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
 const float fp_cornerLead = 0.02f;       // (m) brake this much early: speed loop lags ~70 ms
@@ -141,7 +147,7 @@ void cornerSolve()  // fixed point on yc - R cos(th) + T(th) sin(th) = 0, T = ta
 }
 void fpPrint()
 {
-  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s", fp_vCircle, fp_rScale, fp_vCorner);
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f", fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead);
   if (fp_vCorner > 0.0f)
     Serial.printf(" (turn %.1f deg in %.2f s, starts %.1f cm early, corner gap %.1f cm)",
                   cTh * 57.2958f, cTot, (fp_L1 - cXs) * 100.0f, cGap * 100.0f);
@@ -150,8 +156,8 @@ void fpPrint()
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
-  float vc, rs, vk;
-  int n = sscanf(buf + 2, "%f %f %f", &vc, &rs, &vk);
+  float vc, rs, vk, ki;
+  int n = sscanf(buf + 2, "%f %f %f %f", &vc, &rs, &vk, &ki);
   if (n >= 2)
   {
     fp_vCircle = constrain(vc, 0.30f, 1.00f);
@@ -159,6 +165,8 @@ bool fpDecode(const char* buf)           // hooked into URobot::decode
   }
   if (n >= 3)
     fp_vCorner = (vk < 0.03f) ? 0.0f : constrain(vk, 0.03f, 0.30f);
+  if (n >= 4)
+    fp_kiHead = constrain(ki, 0.0f, 10.0f);
   cornerSolve();
   fpPrint();
   return true;
@@ -437,6 +445,7 @@ void SequenceTwoSteps()
       {
         start();
         cornerSolve();
+        headI = 0.0f;
         desiredValue = 0.0f;
         desiredHeading = 0.0f;
         endTime = time_sec + 0.250f;
@@ -607,7 +616,10 @@ void controlUpdate()
   float e_head = desiredHeading - gyroHeading;
   bool isPointTurn = (state == 12 || state == 14) && fp_vCorner <= 0.0f;
   float kd_eff = isPointTurn ? 0.22f : Kd_head;
-  float turnRef = turnRateFF + Kp_head * e_head - kd_eff * (gyroTurnrate - turnRateFF);
+  bool straight = (state == 11 || state == 15);
+  if (straight)
+    headI = constrain(headI + fp_kiHead * e_head * T, -0.5f, 0.5f);
+  float turnRef = turnRateFF + Kp_head * e_head + (straight ? headI : 0.0f) - kd_eff * (gyroTurnrate - turnRateFF);
   if (isPointTurn && fabsf(e_head) > 0.04f && fabsf(turnRef) < 0.60f)
   {
     turnRef = (e_head > 0.0f) ? 0.60f : -0.60f;
