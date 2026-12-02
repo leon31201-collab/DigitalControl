@@ -95,9 +95,10 @@ float fp_rScale  = 0.92f;                // (-)
 // Gap to the track ~0.75 cm per 0.1 m/s (python sim 2 Dec); the printed gap is measured to the
 // corner point, ~20% more.
 float fp_vCorner = 0.0f;                 // (m/s)
-// Heading integral on the straights only ("fp <vc> <rs> <vCorner> <kiHead>", 0 = off). The PD
-// leaves e = d/Kp for a constant yaw disturbance (wheel asymmetry while accelerating: ~0.06 rad
-// on the exit straight, log 261202-103141). Off on the circle so the rScale tuning still holds.
+// Heading integral on the straights and the circle ("fp <vc> <rs> <vCorner> <kiHead>", 0 = off),
+// reset at the start of each segment. The PD leaves e = d/Kp for a constant yaw disturbance: ~0.06 rad
+// on the exit straight (log 261202-103141) and ~0.09 rad ahead on the whole circle (the gyro sees ~9%
+// more rotation than the wheels command), which rotated the circle inward towards its end.
 float fp_kiHead = 0.0f;                  // (rad/s) / (rad s)
 float headI = 0.0f;                      // integral turn-rate correction (rad/s), clamped
 // Corner 2 trim ("fp ... <kiHead> <trim2 cm>"): start the second rolling turn this much earlier along
@@ -105,6 +106,10 @@ float headI = 0.0f;                      // integral turn-rate correction (rad/s
 // while braking on the circle and turns late (log 261202-104845: exit line ~5 cm towards the entry line).
 float fp_trim2 = 0.0f;                   // (m), + = turn earlier
 float c2Th = 0.0f, c2Tot = 0.0f;         // corner 2 turn angle and duration, from where the circle ended
+// Acceleration cap ("fp ... <trim2> <aAcc>"), speeding up only; braking keeps maxAccVel. At 2 m/s^2 the
+// left wheel slips at every launch (left motor draws ~2.5x the current): the gyro turns left while the
+// encoders say right (all logs 1-2 Dec).
+float fp_aAcc = 2.0f;                    // (m/s^2)
 
 const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter allows 13.3
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
@@ -153,8 +158,8 @@ void cornerSolve()  // fixed point on yc - R cos(th) + T(th) sin(th) = 0, T = ta
 }
 void fpPrint()
 {
-  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm",
-                fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f);
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm, aAcc %.2f m/s^2",
+                fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f, fp_aAcc);
   if (fp_vCorner > 0.0f)
     Serial.printf(" (turn %.1f deg in %.2f s, starts %.1f cm early, corner gap %.1f cm)",
                   cTh * 57.2958f, cTot, (fp_L1 - cXs) * 100.0f, cGap * 100.0f);
@@ -163,8 +168,8 @@ void fpPrint()
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
-  float vc, rs, vk, ki, tr;
-  int n = sscanf(buf + 2, "%f %f %f %f %f", &vc, &rs, &vk, &ki, &tr);
+  float vc, rs, vk, ki, tr, aa;
+  int n = sscanf(buf + 2, "%f %f %f %f %f %f", &vc, &rs, &vk, &ki, &tr, &aa);
   if (n >= 2)
   {
     fp_vCircle = constrain(vc, 0.30f, 1.00f);
@@ -176,6 +181,8 @@ bool fpDecode(const char* buf)           // hooked into URobot::decode
     fp_kiHead = constrain(ki, 0.0f, 10.0f);
   if (n >= 5)
     fp_trim2 = constrain(tr, -10.0f, 10.0f) * 0.01f;
+  if (n >= 6)
+    fp_aAcc = constrain(aa, 0.8f, maxAccVel);
   cornerSolve();
   fpPrint();
   return true;
@@ -632,10 +639,12 @@ void controlUpdate()
   float e_head = desiredHeading - gyroHeading;
   bool isPointTurn = (state == 12 || state == 14) && fp_vCorner <= 0.0f;
   float kd_eff = isPointTurn ? 0.22f : Kd_head;
-  bool straight = (state == 11 || state == 15);
-  if (straight)
+  static int iState = 0;
+  bool segment = (state == 11 || state == 13 || state == 15);
+  if (state != iState) { iState = state; headI = 0.0f; }   // each segment learns its own disturbance
+  if (segment)
     headI = constrain(headI + fp_kiHead * e_head * T, -0.5f, 0.5f);
-  float turnRef = turnRateFF + Kp_head * e_head + (straight ? headI : 0.0f) - kd_eff * (gyroTurnrate - turnRateFF);
+  float turnRef = turnRateFF + Kp_head * e_head + (segment ? headI : 0.0f) - kd_eff * (gyroTurnrate - turnRateFF);
   if (isPointTurn && fabsf(e_head) > 0.04f && fabsf(turnRef) < 0.60f)
   {
     turnRef = (e_head > 0.0f) ? 0.60f : -0.60f;
@@ -644,7 +653,7 @@ void controlUpdate()
   headU = turnRef * (wheelBase * 0.5f);
 
   // 2) Closed-Loop Acceleration Limiters
-  accVel = constrain(Kp_acc * (velRef - velLim), -maxAccVel, maxAccVel);
+  accVel = constrain(Kp_acc * (velRef - velLim), -maxAccVel, fp_aAcc);
   velLim += 0.5f * T * (accVel + accVel_prev);
   accVel_prev = accVel;
 
