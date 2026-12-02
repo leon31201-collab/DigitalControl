@@ -120,7 +120,12 @@ const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter 
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
 const float fp_cornerLead = 0.05f;       // (m) brake this much early: at 0.02 the robot still reached
                                          // the corner at 0.37 m/s for vCorner 0.25 (log 261202-105255)
-const float fp_turnLag = 0.08f;          // (s) turn rate lags its reference (limiter + wheels), start early
+const float fp_turnLag = 0.08f;          // (s) turn rate lags its command (limiter + wheels): the corner
+                                         // feedforward is sent this much early, so the turn happens on
+                                         // the planned path (it overshot 0.09 rad at the end, log 261202-110517)
+// Rolling mode circle: the robot turns ~15% more than its feedforward commands (steady 0.09 rad ahead
+// at 0.9 m/s; Kp*e = 0.31 rad/s of 2.05), so the circle feedforward is scaled down by this.
+const float fp_circleFF = 0.87f;
 float cTh = 1.26610f, cT = 0.0f, cXs = 1.0f, cTot = 0.0f, cGap = 0.0f, cornerT0 = 0.0f;
 float yawTime(float th)
 {
@@ -496,7 +501,7 @@ void SequenceTwoSteps()
         {
           float rem = cXs - s_seg;
           desiredValue = brakeRef(fp_vStraight, rem - fp_cornerLead, fp_vCorner);
-          if (rem <= fp_vCorner * fp_turnLag)
+          if (rem <= 0.0f)
           {
             cornerT0 = time_sec;
             state = 12;
@@ -522,10 +527,11 @@ void SequenceTwoSteps()
         float w, t = time_sec - cornerT0;
         desiredValue = fp_vCorner;
         desiredHeading = -yawProfile(cTh, t, w);
+        yawProfile(cTh, t + fp_turnLag, w);
         turnRateFF = -w;
         if (t >= cTot)
         {
-          stepStartDist = distA - ((-fp_hTan1 - cTh) * fp_R * fp_rScale - fp_vCorner * fp_turnLag);
+          stepStartDist = distA - (-fp_hTan1 - cTh) * fp_R * fp_rScale;
           state = 13;
         }
       }
@@ -564,7 +570,7 @@ void SequenceTwoSteps()
         { // leave the circle (alpha - cTh) early, mirror image of corner 1
           float rem = (fp_dTheta + fp_hTan1 + cTh) * Rc - s_seg - fp_trim2;
           desiredValue = brakeRef(fp_vCircle, rem - fp_cornerLead, fp_vCorner);
-          if (rem <= fp_vCorner * fp_turnLag)
+          if (rem <= 0.0f)
           {
             cornerT0 = time_sec;
             c2Th = fmaxf(desiredHeading - fp_hExit, 0.05f);
@@ -592,10 +598,11 @@ void SequenceTwoSteps()
         float w, t = time_sec - cornerT0;
         desiredValue = fp_vCorner;
         desiredHeading = fp_hExit + c2Th - yawProfile(c2Th, t, w);
+        yawProfile(c2Th, t + fp_turnLag, w);
         turnRateFF = -w;
         if (t >= c2Tot)
         { // turning trim2 earlier also lands ~0.3*trim2 further from the exit end
-          stepStartDist = distA - (fp_L1 - cXs - fp_vCorner * fp_turnLag - 0.3f * fp_trim2);
+          stepStartDist = distA - (fp_L1 - cXs - 0.3f * fp_trim2);
           desiredValue = fp_vStraight;
           state = 15;
         }
@@ -651,7 +658,9 @@ void controlUpdate()
   if (state != iState) { iState = state; headI = 0.0f; }   // each segment learns its own disturbance
   if (segment)
     headI = constrain(headI + fp_kiHead * e_head * T, -0.5f, 0.5f);
-  float turnRef = turnRateFF + Kp_head * e_head + (segment ? headI : 0.0f) - kd_eff * (gyroTurnrate - turnRateFF);
+  // the D term keeps the true reference rate; only the feedforward itself is scaled on the circle
+  float ffGain = (state == 13 && fp_vCorner > 0.0f) ? fp_circleFF : 1.0f;
+  float turnRef = ffGain * turnRateFF + Kp_head * e_head + (segment ? headI : 0.0f) - kd_eff * (gyroTurnrate - turnRateFF);
   if (isPointTurn && fabsf(e_head) > 0.04f && fabsf(turnRef) < 0.60f)
   {
     turnRef = (e_head > 0.0f) ? 0.60f : -0.60f;
