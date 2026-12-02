@@ -87,16 +87,46 @@ const float fp_vStraight = 1.00f;        // (m/s) (was 0.75)
 // outward drift the odometry can't see (lateral tyre slip). ponytail: one global gain, not a slip model.
 float fp_vCircle = 0.75f;                // (m/s), v^2/R = 1.1 m/s^2
 float fp_rScale  = 0.92f;                // (-)
+// Rounded corners: "fp <vCircle> <rScale> <rFillet> <vCorner>". rFillet 0 = point turns (default).
+// rFillet > 0 replaces each point turn with an arc of that radius, tangent to the straight and
+// externally tangent to the circle, driven at vCorner without stopping. vCorner is capped at
+// 2.8*rFillet so the turn rate stays below maxTurnrate.
+float fp_rFillet = 0.0f;                 // (m)
+float fp_vCorner = 0.25f;                // (m/s)
+// Fillet geometry for the true track (R, centre xc,yc): start x of the arc on the entry
+// straight, its heading change beta (< 72.5 deg), and the max gap to the sharp corner.
+void filletGeom(float r, float &xs, float &beta, float &dev)
+{
+  float a = fp_yc + r;
+  float b = sqrtf((fp_R + r) * (fp_R + r) - a * a);
+  xs = fp_xc - b;
+  beta = float(M_PI_2) - atan2f(a, b);
+  dev = hypotf(fp_L1 - xs, r) - r;
+}
+float vCornerEff() { return fminf(fp_vCorner, 2.8f * fp_rFillet); }
+void fpPrint()
+{
+  float xs, beta, dev;
+  filletGeom(fp_rFillet, xs, beta, dev);
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, rFillet %.3f m, vCorner %.3f m/s (corner gap %.1f cm)\r\n",
+                fp_vCircle, fp_rScale, fp_rFillet, fp_rFillet > 0 ? vCornerEff() : 0.0f, dev * 100);
+}
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
-  float vc, rs;
-  if (sscanf(buf + 2, "%f %f", &vc, &rs) == 2)
+  float vc, rs, rf, vk;
+  int n = sscanf(buf + 2, "%f %f %f %f", &vc, &rs, &rf, &vk);
+  if (n >= 2)
   {
     fp_vCircle = constrain(vc, 0.30f, 1.00f);
     fp_rScale  = constrain(rs, 0.85f, 1.15f);
   }
-  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f\r\n", fp_vCircle, fp_rScale);
+  if (n == 4)
+  {
+    fp_rFillet = (rf < 0.02f) ? 0.0f : constrain(rf, 0.02f, 0.20f);
+    fp_vCorner = constrain(vk, 0.05f, 0.60f);
+  }
+  fpPrint();
   return true;
 }
 // Braking: v_ref = min(v, sqrt(2 * fp_aBrake * remaining)). Position feedback, so the robot stops
@@ -106,9 +136,9 @@ const float fp_aBrake    = 1.5f;         // (m/s^2)
 // Calibration: the speed loop lags ~70 ms, so the robot reaches the point at ~0.22 m/s and
 // overshoots ~1.3 cm (Kaya logs 24 Nov, same at 0.75 and 1.0 m/s). Aim that much earlier.
 const float fp_brakeLead = 0.013f;       // (m)
-float brakeRef(float v, float remaining)
+float brakeRef(float v, float remaining, float vEnd = 0.0f)
 {
-  return fminf(v, sqrtf(2.0f * fp_aBrake * fmaxf(remaining, 0.0f)));
+  return fminf(v, sqrtf(vEnd * vEnd + 2.0f * fp_aBrake * fmaxf(remaining, 0.0f)));
 }
 
 // Data logging structure
@@ -150,7 +180,7 @@ void printLog()
   Serial.print(" Hz, Gear ");  Serial.print(gear);
   Serial.print(", Wheels ");  Serial.print(wheelRadius);
   Serial.print(" m, PPR ");  Serial.println(encoder.pulsPerRev);
-  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f\r\n", fp_vCircle, fp_rScale);
+  fpPrint();
   Serial.print("% maximum log samples ");  Serial.print(logsMax);
   Serial.print(" each sized ");  Serial.print(sizeof(LogData)); Serial.println(" bytes");
   Serial.println("% 1 time (sec)");
@@ -395,6 +425,19 @@ void SequenceTwoSteps()
         float s_seg = distA - stepStartDist;
         desiredHeading = 0.0f;
         turnRateFF = 0.0f;
+        if (fp_rFillet > 0.0f)
+        {
+          float xs, beta, dev;
+          filletGeom(fp_rFillet, xs, beta, dev);
+          float rem = xs - s_seg;
+          desiredValue = brakeRef(fp_vStraight, rem, vCornerEff());
+          if (rem <= 0.0f)
+          {
+            stepStartDist = distA;
+            state = 12;
+          }
+          break;
+        }
         float rem = fp_L1 - s_seg - fp_brakeLead;
         desiredValue = brakeRef(fp_vStraight, rem);
 
@@ -409,6 +452,22 @@ void SequenceTwoSteps()
       break;
 
     case 12: // Corner 1: Point turn at P1 (1.00, 0.00) to circle tangent (-72.54 deg)
+      if (fp_rFillet > 0.0f)
+      { // right-hand arc from heading 0 to -beta, then join the circle beta-alpha into it
+        float xs, beta, dev;
+        filletGeom(fp_rFillet, xs, beta, dev);
+        float s_seg = distA - stepStartDist;
+        float vFwd = (poseVel[0] > 0.0f) ? poseVel[0] : 0.0f;
+        desiredValue = vCornerEff();
+        desiredHeading = -fminf(s_seg / fp_rFillet, beta);
+        turnRateFF = -vFwd / fp_rFillet;
+        if (s_seg >= beta * fp_rFillet)
+        {
+          stepStartDist = distA - (-fp_hTan1 - beta) * fp_R * fp_rScale;
+          state = 13;
+        }
+      }
+      else
       {
         desiredValue = 0.0f;
         desiredHeading = fp_hTan1;
@@ -434,6 +493,19 @@ void SequenceTwoSteps()
         float vFwd = (poseVel[0] > 0.0f) ? poseVel[0] : 0.0f;
         turnRateFF = vFwd / Rc;
 
+        if (fp_rFillet > 0.0f)
+        { // leave the circle (alpha-beta) early, mirror image of corner 1
+          float xs, beta, dev;
+          filletGeom(fp_rFillet, xs, beta, dev);
+          float rem = (fp_dTheta + fp_hTan1 + beta) * Rc - s_seg;
+          desiredValue = brakeRef(fp_vCircle, rem, vCornerEff());
+          if (rem <= 0.0f)
+          {
+            stepStartDist = distA;
+            state = 14;
+          }
+          break;
+        }
         float rem = fp_dTheta * Rc - s_seg - fp_brakeLead;
         desiredValue = brakeRef(fp_vCircle, rem);
 
@@ -448,6 +520,23 @@ void SequenceTwoSteps()
       break;
 
     case 14: // Corner 2: Point turn at P2 (1.00, 0.30) to exit straight (+180 deg)
+      if (fp_rFillet > 0.0f)
+      { // right-hand arc from heading pi+beta down to pi, exit straight then starts at x = xs
+        float xs, beta, dev;
+        filletGeom(fp_rFillet, xs, beta, dev);
+        float s_seg = distA - stepStartDist;
+        float vFwd = (poseVel[0] > 0.0f) ? poseVel[0] : 0.0f;
+        desiredValue = vCornerEff();
+        desiredHeading = fp_hExit + beta - fminf(s_seg / fp_rFillet, beta);
+        turnRateFF = -vFwd / fp_rFillet;
+        if (s_seg >= beta * fp_rFillet)
+        {
+          stepStartDist = distA - (fp_L1 - xs);
+          desiredValue = fp_vStraight;
+          state = 15;
+        }
+      }
+      else
       {
         desiredValue = 0.0f;
         desiredHeading = fp_hExit;
@@ -491,7 +580,7 @@ void controlUpdate()
 
   // 1) Outer Heading Loop
   float e_head = desiredHeading - gyroHeading;
-  bool isPointTurn = (state == 12 || state == 14);
+  bool isPointTurn = (state == 12 || state == 14) && fp_rFillet <= 0.0f;
   float kd_eff = isPointTurn ? 0.22f : Kd_head;
   float turnRef = turnRateFF + Kp_head * e_head - kd_eff * (gyroTurnrate - turnRateFF);
   if (isPointTurn && fabsf(e_head) > 0.04f && fabsf(turnRef) < 0.60f)
@@ -506,7 +595,8 @@ void controlUpdate()
   velLim += 0.5f * T * (accVel + accVel_prev);
   accVel_prev = accVel;
 
-  accTurn = constrain(Kp_acc * (headU - turnLim), -maxAccTurn, maxAccTurn);
+  float aTurn = (fp_rFillet > 0.0f) ? 3.0f : maxAccTurn;  // fillet arcs need the turn rate within ~0.08 s
+  accTurn = constrain(Kp_acc * (headU - turnLim), -aTurn, aTurn);
   turnLim += 0.5f * T * (accTurn + accTurn_prev);
   accTurn_prev = accTurn;
 
