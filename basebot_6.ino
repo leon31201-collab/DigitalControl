@@ -82,11 +82,12 @@ const float fp_hTan2     = 4.40770f;     // fp_hTan1 + fp_dTheta = +252.54 deg (
 const float fp_hExit     = float(M_PI);  // +180.0 deg (rad)
 const float fp_vStraight = 1.00f;        // (m/s) (was 0.75)
 // A/B test knobs, settable over USB with "fp <vCircle> <rScale>" ("fp" alone prints them).
-// RAM only: a power cycle restores the defaults below (0.75 m/s, 0.92; tuned on Leon's track 1 Dec, 1.00 drifted ~5 cm wide).
+// RAM only: a power cycle restores the defaults below = reference setup 2 Dec 11:20, "fp 0.90 0.88 0.25 4 4 1.5 3 0"
+// (0.92 was tuned at 0.75 m/s on Leon's track 1 Dec; "fp 0.75 0.92 0 0 0 2 0" = point-turn fallback).
 // rScale < 1 commands a tighter circle (radius R*rScale, same 325 deg of heading) to cancel
 // outward drift the odometry can't see (lateral tyre slip). ponytail: one global gain, not a slip model.
-float fp_vCircle = 0.75f;                // (m/s), v^2/R = 1.1 m/s^2
-float fp_rScale  = 0.92f;                // (-)
+float fp_vCircle = 0.90f;                // (m/s), v^2/R = 1.8 m/s^2
+float fp_rScale  = 0.88f;                // (-) 0.92 at 0.75 m/s, 0.88 at 0.90 m/s
 // Rolling corners: "fp <vCircle> <rScale> <vCorner>". vCorner 0 = stop and point turn (default).
 // vCorner > 0: each corner is the point-turn yaw profile (trapezoid cA, cW, inside the turn
 // acceleration limiter so the tyres keep grip) driven while rolling at vCorner. The turn angle
@@ -94,27 +95,30 @@ float fp_rScale  = 0.92f;                // (-)
 // straight and lands tangent on the circle (exact for the true track; corner 2 is the mirror).
 // Gap to the track ~0.75 cm per 0.1 m/s (python sim 2 Dec); the printed gap is measured to the
 // corner point, ~20% more.
-float fp_vCorner = 0.0f;                 // (m/s)
+float fp_vCorner = 0.25f;                // (m/s)
 // Heading integral on the straights and the circle ("fp <vc> <rs> <vCorner> <kiHead>", 0 = off),
 // reset at the start of each segment. The PD leaves e = d/Kp for a constant yaw disturbance: ~0.06 rad
 // on the exit straight (log 261202-103141) and ~0.09 rad ahead on the whole circle (the gyro sees ~9%
 // more rotation than the wheels command), which rotated the circle inward towards its end.
-float fp_kiHead = 0.0f;                  // (rad/s) / (rad s)
+float fp_kiHead = 4.0f;                  // (rad/s) / (rad s)
 float headI = 0.0f;                      // integral turn-rate correction (rad/s), clamped
 // Corner 2 trim ("fp ... <kiHead> <trim2 cm>"): start the second rolling turn this much earlier along
 // the circle; the exit line moves ~0.95 cm towards the circle per cm. At 0.9 m/s the robot over-rotates
 // while braking on the circle and turns late (log 261202-104845: exit line ~5 cm towards the entry line).
-float fp_trim2 = 0.0f;                   // (m), + = turn earlier
+float fp_trim2 = 0.04f;                  // (m), + = turn earlier
 float c2Th = 0.0f, c2Tot = 0.0f;         // corner 2 turn angle and duration, from where the circle ended
 // Acceleration cap ("fp ... <trim2> <aAcc>"), speeding up only; braking keeps maxAccVel. At 2 m/s^2 the
 // left wheel slips at every launch (left motor draws ~2.5x the current): the gyro turns left while the
 // encoders say right (all logs 1-2 Dec).
-float fp_aAcc = 2.0f;                    // (m/s^2)
+float fp_aAcc = 1.5f;                    // (m/s^2)
 // Cross-track on the entry straight ("fp ... <aAcc> <kCross>", 0 = off): heading ref -atan(kCross*y).
 // The launch kick (gyro +0.04..0.10 rad left, every log) left the robot 2-4 cm left at corner 1; the PD
 // only straightens the heading. Odometry y is trustworthy here (yaw seen by the gyro, little slip);
 // not used after the circle, where slip makes odometry wrong (rScale/trim2 handle that).
-float fp_kCross = 0.0f;                  // (1/m), lateral error decays at v*kCross (1/s)
+float fp_kCross = 3.0f;                  // (1/m), lateral error decays at v*kCross (1/s)
+// End trim ("fp ... <kCross> <endTrim cm>"): stop this much earlier on the exit straight. The grading
+// camera scores the stop point too (10:19 run: 7 cm past the end mark).
+float fp_endTrim = 0.0f;                 // (m), + = stop earlier
 
 const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter allows 13.3
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
@@ -168,8 +172,8 @@ void cornerSolve()  // fixed point on yc - R cos(th) + T(th) sin(th) = 0, T = ta
 }
 void fpPrint()
 {
-  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm, aAcc %.2f m/s^2, kCross %.1f",
-                fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f, fp_aAcc, fp_kCross);
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm, aAcc %.2f m/s^2, kCross %.1f, endTrim %.1f cm",
+                fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f, fp_aAcc, fp_kCross, fp_endTrim * 100.0f);
   if (fp_vCorner > 0.0f)
     Serial.printf(" (turn %.1f deg in %.2f s, starts %.1f cm early, corner gap %.1f cm)",
                   cTh * 57.2958f, cTot, (fp_L1 - cXs) * 100.0f, cGap * 100.0f);
@@ -178,8 +182,8 @@ void fpPrint()
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
-  float vc, rs, vk, ki, tr, aa, kc;
-  int n = sscanf(buf + 2, "%f %f %f %f %f %f %f", &vc, &rs, &vk, &ki, &tr, &aa, &kc);
+  float vc, rs, vk, ki, tr, aa, kc, et;
+  int n = sscanf(buf + 2, "%f %f %f %f %f %f %f %f", &vc, &rs, &vk, &ki, &tr, &aa, &kc, &et);
   if (n >= 2)
   {
     fp_vCircle = constrain(vc, 0.30f, 1.00f);
@@ -195,6 +199,8 @@ bool fpDecode(const char* buf)           // hooked into URobot::decode
     fp_aAcc = constrain(aa, 0.8f, maxAccVel);
   if (n >= 7)
     fp_kCross = constrain(kc, 0.0f, 6.0f);
+  if (n >= 8)
+    fp_endTrim = constrain(et, -10.0f, 10.0f) * 0.01f;
   cornerSolve();
   fpPrint();
   return true;
@@ -626,7 +632,7 @@ void SequenceTwoSteps()
         float s_seg = distA - stepStartDist;
         desiredHeading = fp_hExit;
         turnRateFF = 0.0f;
-        float rem = fp_L2 - s_seg - fp_brakeLead;
+        float rem = fp_L2 - s_seg - fp_brakeLead - fp_endTrim;
         desiredValue = brakeRef(fp_vStraight, rem);
 
         if (rem <= 0.0f || (rem < 0.01f && fabsf(poseVel[0]) < 0.03f))
