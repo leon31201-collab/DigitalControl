@@ -119,6 +119,11 @@ float fp_kCross = 3.0f;                  // (1/m), lateral error decays at v*kCr
 // End trim ("fp ... <kCross> <endTrim cm>"): stop this much earlier on the exit straight. The grading
 // camera scores the stop point too (10:19 run: 7 cm past the end mark).
 float fp_endTrim = 0.0f;                 // (m), + = stop earlier
+// Circle slip angle ("fp ... <endTrim> <slipDeg>"): aim this much inward on the circle, scaled by
+// (v/vCircle)^2. Graded run 1 (camera 7.3 s, 7.5 cm; log 261202-113136): heading tracked within
+// 0.05 rad, yet the circle sat up to 7.5 cm outside on one side and 4-5 cm inside on the other, i.e.
+// rotated ~0.12 rad about the entry: the velocity slides outward of the heading at 1.8 m/s^2.
+float fp_slip = 0.0f;                    // (rad)
 
 const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter allows 13.3
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
@@ -174,6 +179,7 @@ void fpPrint()
 {
   Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm, aAcc %.2f m/s^2, kCross %.1f, endTrim %.1f cm",
                 fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f, fp_aAcc, fp_kCross, fp_endTrim * 100.0f);
+  Serial.printf(", slip %.1f deg", fp_slip * 57.2958f);
   if (fp_vCorner > 0.0f)
     Serial.printf(" (turn %.1f deg in %.2f s, starts %.1f cm early, corner gap %.1f cm)",
                   cTh * 57.2958f, cTot, (fp_L1 - cXs) * 100.0f, cGap * 100.0f);
@@ -182,8 +188,8 @@ void fpPrint()
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
-  float vc, rs, vk, ki, tr, aa, kc, et;
-  int n = sscanf(buf + 2, "%f %f %f %f %f %f %f %f", &vc, &rs, &vk, &ki, &tr, &aa, &kc, &et);
+  float vc, rs, vk, ki, tr, aa, kc, et, sl;
+  int n = sscanf(buf + 2, "%f %f %f %f %f %f %f %f %f", &vc, &rs, &vk, &ki, &tr, &aa, &kc, &et, &sl);
   if (n >= 2)
   {
     fp_vCircle = constrain(vc, 0.30f, 1.00f);
@@ -201,6 +207,8 @@ bool fpDecode(const char* buf)           // hooked into URobot::decode
     fp_kCross = constrain(kc, 0.0f, 6.0f);
   if (n >= 8)
     fp_endTrim = constrain(et, -10.0f, 10.0f) * 0.01f;
+  if (n >= 9)
+    fp_slip = constrain(sl, -12.0f, 12.0f) / 57.2958f;
   cornerSolve();
   fpPrint();
   return true;
@@ -563,6 +571,11 @@ void SequenceTwoSteps()
         float Rc = fp_R * fp_rScale;
         desiredHeading = fp_hTan1 + (s_seg / Rc);
         if (desiredHeading > fp_hTan2) desiredHeading = fp_hTan2;
+        if (fp_vCorner > 0.0f)
+        {
+          float vr = fmaxf(velLim, 0.0f) / fp_vCircle;
+          desiredHeading += fp_slip * vr * vr;   // inward: cancels the outward slide of the velocity
+        }
 
         float vFwd = (poseVel[0] > 0.0f) ? poseVel[0] : 0.0f;
         turnRateFF = vFwd / Rc;
