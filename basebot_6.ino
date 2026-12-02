@@ -100,6 +100,11 @@ float fp_vCorner = 0.0f;                 // (m/s)
 // on the exit straight, log 261202-103141). Off on the circle so the rScale tuning still holds.
 float fp_kiHead = 0.0f;                  // (rad/s) / (rad s)
 float headI = 0.0f;                      // integral turn-rate correction (rad/s), clamped
+// Corner 2 trim ("fp ... <kiHead> <trim2 cm>"): start the second rolling turn this much earlier along
+// the circle; the exit line moves ~0.95 cm towards the circle per cm. At 0.9 m/s the robot over-rotates
+// while braking on the circle and turns late (log 261202-104845: exit line ~5 cm towards the entry line).
+float fp_trim2 = 0.0f;                   // (m), + = turn earlier
+float c2Th = 0.0f, c2Tot = 0.0f;         // corner 2 turn angle and duration, from where the circle ended
 
 const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter allows 13.3
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
@@ -147,7 +152,8 @@ void cornerSolve()  // fixed point on yc - R cos(th) + T(th) sin(th) = 0, T = ta
 }
 void fpPrint()
 {
-  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f", fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead);
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm",
+                fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f);
   if (fp_vCorner > 0.0f)
     Serial.printf(" (turn %.1f deg in %.2f s, starts %.1f cm early, corner gap %.1f cm)",
                   cTh * 57.2958f, cTot, (fp_L1 - cXs) * 100.0f, cGap * 100.0f);
@@ -156,8 +162,8 @@ void fpPrint()
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
-  float vc, rs, vk, ki;
-  int n = sscanf(buf + 2, "%f %f %f %f", &vc, &rs, &vk, &ki);
+  float vc, rs, vk, ki, tr;
+  int n = sscanf(buf + 2, "%f %f %f %f %f", &vc, &rs, &vk, &ki, &tr);
   if (n >= 2)
   {
     fp_vCircle = constrain(vc, 0.30f, 1.00f);
@@ -167,6 +173,8 @@ bool fpDecode(const char* buf)           // hooked into URobot::decode
     fp_vCorner = (vk < 0.03f) ? 0.0f : constrain(vk, 0.03f, 0.30f);
   if (n >= 4)
     fp_kiHead = constrain(ki, 0.0f, 10.0f);
+  if (n >= 5)
+    fp_trim2 = constrain(tr, -10.0f, 10.0f) * 0.01f;
   cornerSolve();
   fpPrint();
   return true;
@@ -534,11 +542,13 @@ void SequenceTwoSteps()
 
         if (fp_vCorner > 0.0f)
         { // leave the circle (alpha - cTh) early, mirror image of corner 1
-          float rem = (fp_dTheta + fp_hTan1 + cTh) * Rc - s_seg;
+          float rem = (fp_dTheta + fp_hTan1 + cTh) * Rc - s_seg - fp_trim2;
           desiredValue = brakeRef(fp_vCircle, rem - fp_cornerLead, fp_vCorner);
           if (rem <= fp_vCorner * fp_turnLag)
           {
             cornerT0 = time_sec;
+            c2Th = fmaxf(desiredHeading - fp_hExit, 0.05f);
+            c2Tot = yawTime(c2Th);
             state = 14;
           }
           break;
@@ -561,11 +571,11 @@ void SequenceTwoSteps()
       { // rolling right turn from pi+cTh down to pi; exit straight then starts at x = cXs
         float w, t = time_sec - cornerT0;
         desiredValue = fp_vCorner;
-        desiredHeading = fp_hExit + cTh - yawProfile(cTh, t, w);
+        desiredHeading = fp_hExit + c2Th - yawProfile(c2Th, t, w);
         turnRateFF = -w;
-        if (t >= cTot)
-        {
-          stepStartDist = distA - (fp_L1 - cXs - fp_vCorner * fp_turnLag);
+        if (t >= c2Tot)
+        { // turning trim2 earlier also lands ~0.3*trim2 further from the exit end
+          stepStartDist = distA - (fp_L1 - cXs - fp_vCorner * fp_turnLag - 0.3f * fp_trim2);
           desiredValue = fp_vStraight;
           state = 15;
         }
