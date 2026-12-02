@@ -110,6 +110,11 @@ float c2Th = 0.0f, c2Tot = 0.0f;         // corner 2 turn angle and duration, fr
 // left wheel slips at every launch (left motor draws ~2.5x the current): the gyro turns left while the
 // encoders say right (all logs 1-2 Dec).
 float fp_aAcc = 2.0f;                    // (m/s^2)
+// Cross-track on the entry straight ("fp ... <aAcc> <kCross>", 0 = off): heading ref -atan(kCross*y).
+// The launch kick (gyro +0.04..0.10 rad left, every log) left the robot 2-4 cm left at corner 1; the PD
+// only straightens the heading. Odometry y is trustworthy here (yaw seen by the gyro, little slip);
+// not used after the circle, where slip makes odometry wrong (rScale/trim2 handle that).
+float fp_kCross = 0.0f;                  // (1/m), lateral error decays at v*kCross (1/s)
 
 const float cA = 10.0f;                  // yaw acceleration (rad/s^2), limiter allows 13.3
 const float cW = 2.8f;                   // yaw rate (rad/s), maxTurnrate 3.2
@@ -158,8 +163,8 @@ void cornerSolve()  // fixed point on yc - R cos(th) + T(th) sin(th) = 0, T = ta
 }
 void fpPrint()
 {
-  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm, aAcc %.2f m/s^2",
-                fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f, fp_aAcc);
+  Serial.printf("%% fp vCircle %.3f m/s, rScale %.3f, vCorner %.3f m/s, kiHead %.1f, trim2 %.1f cm, aAcc %.2f m/s^2, kCross %.1f",
+                fp_vCircle, fp_rScale, fp_vCorner, fp_kiHead, fp_trim2 * 100.0f, fp_aAcc, fp_kCross);
   if (fp_vCorner > 0.0f)
     Serial.printf(" (turn %.1f deg in %.2f s, starts %.1f cm early, corner gap %.1f cm)",
                   cTh * 57.2958f, cTot, (fp_L1 - cXs) * 100.0f, cGap * 100.0f);
@@ -168,8 +173,8 @@ void fpPrint()
 bool fpDecode(const char* buf)           // hooked into URobot::decode
 {
   if (strncmp(buf, "fp", 2) != 0) return false;
-  float vc, rs, vk, ki, tr, aa;
-  int n = sscanf(buf + 2, "%f %f %f %f %f %f", &vc, &rs, &vk, &ki, &tr, &aa);
+  float vc, rs, vk, ki, tr, aa, kc;
+  int n = sscanf(buf + 2, "%f %f %f %f %f %f %f", &vc, &rs, &vk, &ki, &tr, &aa, &kc);
   if (n >= 2)
   {
     fp_vCircle = constrain(vc, 0.30f, 1.00f);
@@ -183,6 +188,8 @@ bool fpDecode(const char* buf)           // hooked into URobot::decode
     fp_trim2 = constrain(tr, -10.0f, 10.0f) * 0.01f;
   if (n >= 6)
     fp_aAcc = constrain(aa, 0.8f, maxAccVel);
+  if (n >= 7)
+    fp_kCross = constrain(kc, 0.0f, 6.0f);
   cornerSolve();
   fpPrint();
   return true;
@@ -483,7 +490,7 @@ void SequenceTwoSteps()
     case 11: // Segment 1: Entry Straight (1.0 m)
       {
         float s_seg = distA - stepStartDist;
-        desiredHeading = 0.0f;
+        desiredHeading = -atanf(fp_kCross * pose[1]);   // line y = 0, y > 0 is left of it
         turnRateFF = 0.0f;
         if (fp_vCorner > 0.0f)
         {
